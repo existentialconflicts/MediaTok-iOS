@@ -1,0 +1,11 @@
+{
+  "core.import.invalidFormat": "Це не файл налаштувань MediaTok, або файл пошкоджено.",
+  "core.import.unsupportedVersion": "Файл створено новішою версією MediaTok (формат {version}). Оновіть застосунок, щоб імпортувати його.",
+  "core.language.followTelegram": "Як у Telegram",
+  "core.languageNativeName": "Українська",
+  "core.recovery.openLogin": "Відкрити екран входу",
+  "core.recovery.resetCache": "Скинути кеш запуску (accounts-metadata)",
+  "core.recovery.title": "MediaTok — Діагностика запуску",
+  "core.requiresRestart": "Потрібен перезапуск",
+  "core.requiresRestartFooter": "Зміна застосується після перезапуску MediaTok."
+}
