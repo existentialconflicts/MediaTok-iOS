@@ -1,0 +1,13 @@
+{
+  "downloads.menu.statusFooter": "Поки файл завантажується, у рядку чату замість прев'ю видно назву файлу й смугу прогресу, а в чаті — смугу під заголовком; натискання відкриває повідомлення.",
+  "downloads.menu.statusHeader": "Статус завантажень",
+  "downloads.menu.statusInChat": "У чаті",
+  "downloads.menu.statusInChatList": "У списку чатів",
+  "downloads.preview.fileName": "відпустка.mp4",
+  "downloads.status.audio": "Аудіо",
+  "downloads.status.file": "Файл",
+  "downloads.status.image": "Зображення",
+  "downloads.status.paused": "Пауза",
+  "downloads.status.size": "{downloaded} з {total}",
+  "downloads.status.video": "Відео"
+}
