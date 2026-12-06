@@ -1,0 +1,13 @@
+{
+  "downloads.menu.statusFooter": "أثناء تنزيل ملف، يظهر في صف المحادثة اسم الملف وشريط التقدّم بدلًا من المعاينة، ويظهر في المحادثة شريط أسفل عنوانها؛ والنقر عليه يفتح الرسالة.",
+  "downloads.menu.statusHeader": "حالة التنزيل",
+  "downloads.menu.statusInChat": "في المحادثة",
+  "downloads.menu.statusInChatList": "في قائمة المحادثات",
+  "downloads.preview.fileName": "vacation.mp4",
+  "downloads.status.audio": "صوت",
+  "downloads.status.file": "ملف",
+  "downloads.status.image": "صورة",
+  "downloads.status.paused": "متوقف مؤقتًا",
+  "downloads.status.size": "{downloaded} من {total}",
+  "downloads.status.video": "فيديو"
+}

@@ -1,0 +1,248 @@
+workflows:
+  mediatok-ios-release:
+    name: Build MediaTok iOS (Release arm64)
+    max_build_duration: 120
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+      vars:
+        BAZEL_DISK_CACHE: "$HOME/.cache/bazel-disk-cache"
+    cache:
+      cache_paths:
+        - $HOME/.cache/bazel-disk-cache
+    scripts:
+      - name: Initialize submodules and verify Xcode + Go
+        script: |
+          set -euxo pipefail
+          git submodule sync --recursive
+          git submodule update --init --recursive --depth 1 || git submodule update --init --recursive
+
+          XCODE_VERSION=$(python3 -c 'import json; print(json.load(open("versions.json"))["xcode"])')
+          echo "Target Xcode from versions.json: $XCODE_VERSION"
+          ls -d /Applications/Xcode*.app || true
+          xcodebuild -version
+          if ! xcrun -sdk iphoneos metal --version >/dev/null 2>&1; then
+            echo "MetalToolchain missing — downloading via xcodebuild..."
+            xcodebuild -downloadComponent MetalToolchain || sudo xcodebuild -downloadComponent MetalToolchain
+            for attempt in $(seq 1 15); do
+              if xcrun -sdk iphoneos metal --version >/dev/null 2>&1; then
+                break
+              fi
+              echo "Waiting for MetalToolchain cryptex mount (${attempt}/15)..."
+              sleep 3
+              if [ "$attempt" -eq 6 ]; then
+                xcodebuild -downloadComponent MetalToolchain || true
+              fi
+            done
+          fi
+          xcrun -sdk iphoneos metal --version
+          df -h
+
+          GO_REQ=$(awk '/^go / {print $2; exit}' MediaTok/Features/Vless/Core/go/go.mod)
+          echo "Required Go version: ${GO_REQ}"
+          NEED_GO=1
+          if command -v go >/dev/null 2>&1; then
+            GO_CUR=$(go env GOVERSION | sed -e 's/^go//')
+            if python3 - "$GO_CUR" "$GO_REQ" <<'PY'
+          import re, sys
+          def parse_go(v):
+              nums = [int(x) for x in re.findall(r"\d+", v)]
+              while len(nums) < 3:
+                  nums.append(0)
+              return tuple(nums[:3])
+          raise SystemExit(0 if parse_go(sys.argv[1]) >= parse_go(sys.argv[2]) else 1)
+          PY
+            then
+              echo "Using preinstalled Go $GO_CUR (>= $GO_REQ)"
+              NEED_GO=0
+            else
+              echo "Preinstalled Go $GO_CUR is older than required $GO_REQ"
+            fi
+          fi
+          if [ "$NEED_GO" -eq 1 ]; then
+            echo "Installing Go ${GO_REQ} (darwin-arm64)..."
+            mkdir -p /tmp/go-toolchain
+            curl -fsSL "https://go.dev/dl/go${GO_REQ}.darwin-arm64.tar.gz" -o /tmp/go.tar.gz
+            tar -C /tmp/go-toolchain -xzf /tmp/go.tar.gz
+            rm -f /tmp/go.tar.gz
+            /tmp/go-toolchain/go/bin/go version
+          fi
+
+      - name: Run MediaTok Security & Core Logic Tests
+        script: |
+          set -euxo pipefail
+          python3 MediaTok/Strings/check.py --strict
+          python3 MediaTok/Strings/tests/test_tools.py
+          swiftc -parse-as-library -warnings-as-errors -O \
+            MediaTok/Features/Appearance/Sources/MediaTok/MTMediaTokCoreLogic.swift \
+            MediaTok/Features/Appearance/Tests/MTMediaTokSecurityTestsMain.swift \
+            -o /tmp/mediatok_security_tests
+          /tmp/mediatok_security_tests
+          rm -f /tmp/mediatok_security_tests
+
+      - name: Build MediaTok IPA (Bazel release_arm64)
+        script: |
+          set -euxo pipefail
+          if [ -d /tmp/go-toolchain/go/bin ]; then
+            export PATH="/tmp/go-toolchain/go/bin:$PATH"
+          fi
+          export GOTOOLCHAIN=auto
+
+          SOURCE_DIR=/Users/Shared/telegram-ios
+          BAZEL_USER_ROOT="/private/var/tmp/_bazel_cm"
+          ORIG_DIR="$CM_BUILD_DIR"
+
+          mkdir -p /Users/Shared 2>/dev/null || sudo mkdir -p /Users/Shared
+          rm -rf "$SOURCE_DIR"
+          mv "$ORIG_DIR" "$SOURCE_DIR"
+          mkdir -p "$ORIG_DIR/dist"
+
+          cd "$SOURCE_DIR"
+
+          BUILD_NUMBER_OFFSET="$(cat build_number_offset)"
+          APP_VERSION=$(python3 -c 'import json; print(json.load(open("versions.json"))["app"])')
+          COMMIT_COUNT=$(git rev-list --count HEAD)
+          BUILD_NUMBER="$((COMMIT_COUNT + BUILD_NUMBER_OFFSET))"
+          echo "Building MediaTok iOS ${APP_VERSION} (b${BUILD_NUMBER})"
+
+          # Build MTXrayCore.framework (VLESS core)
+          bash MediaTok/Features/Vless/Core/build-core.sh
+
+          # Pin Bazel to active Xcode and cap parallel WMO jobs for 8-core / 12GB M2 stability
+          bash build-system/MTXcodeConfig.sh
+          echo "build --jobs=5" >> build-system/MTXcode.bazelrc
+
+          # Ensure Bazel genrules (td_build) can invoke /usr/sbin/sysctl and ccache
+          python3 -c 'import pathlib; p=pathlib.Path("third-party/td/build-td-bazel.sh"); t=p.read_text(encoding="utf-8").replace("\r\n", "\n"); ins="set -e\nexport PATH=\"/opt/homebrew/bin:/usr/local/bin:/usr/sbin:/sbin:$PATH\"\n"; p.write_text(t.replace("set -e\n", ins, 1) if ins not in t else t, encoding="utf-8")'
+          head -n 6 third-party/td/build-td-bazel.sh
+
+          # Apply MediaTok submodule patches idempotently
+          if git -C build-system/bazel-rules/rules_apple apply --check "$SOURCE_DIR/build-system/MTPatches/rules_apple-strip-shell-env.patch" 2>/dev/null; then
+            git -C build-system/bazel-rules/rules_apple apply "$SOURCE_DIR/build-system/MTPatches/rules_apple-strip-shell-env.patch"
+          else
+            git -C build-system/bazel-rules/rules_apple apply --reverse --check "$SOURCE_DIR/build-system/MTPatches/rules_apple-strip-shell-env.patch"
+          fi
+
+          if git -C submodules/TgVoipWebrtc/tgcalls apply --check "$SOURCE_DIR/build-system/MTPatches/tgcalls-call-camera-masks.patch" 2>/dev/null; then
+            git -C submodules/TgVoipWebrtc/tgcalls apply "$SOURCE_DIR/build-system/MTPatches/tgcalls-call-camera-masks.patch"
+          else
+            git -C submodules/TgVoipWebrtc/tgcalls apply --reverse --check "$SOURCE_DIR/build-system/MTPatches/tgcalls-call-camera-masks.patch"
+          fi
+
+          # Import fake codesigning cert (macOS 26/27 OpenSSL 3 legacy compatible) & renew expired provisioning profiles
+          P12="build-system/fake-codesigning/certs/SelfSigned.p12"
+          if openssl pkcs12 -in "$P12" -passin pass: -clcerts -nokeys -out /tmp/ss.crt -legacy 2>/dev/null; then
+            openssl pkcs12 -in "$P12" -passin pass: -nocerts -nodes -out /tmp/ss.key -legacy
+          elif /usr/bin/openssl pkcs12 -in "$P12" -passin pass: -clcerts -nokeys -out /tmp/ss.crt 2>/dev/null; then
+            /usr/bin/openssl pkcs12 -in "$P12" -passin pass: -nocerts -nodes -out /tmp/ss.key
+          else
+            openssl pkcs12 -in "$P12" -passin pass: -clcerts -nokeys -out /tmp/ss.crt
+            openssl pkcs12 -in "$P12" -passin pass: -nocerts -nodes -out /tmp/ss.key
+          fi
+          CERT_FP=$(openssl x509 -in /tmp/ss.crt -noout -fingerprint -sha1 | sed 's/.*=//; s/://g')
+          KEYCHAIN="$HOME/Library/Keychains/temp.keychain-db"
+          security delete-keychain "$KEYCHAIN" 2>/dev/null || true
+          security create-keychain -p secret "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p secret "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN" "$HOME/Library/Keychains/login.keychain-db"
+          security default-keychain -d user -s "$KEYCHAIN"
+          if ! security import "$P12" -k "$KEYCHAIN" -P "" -T /usr/bin/codesign -T /usr/bin/security; then
+            /usr/bin/openssl pkcs12 -export -in /tmp/ss.crt -inkey /tmp/ss.key -out /tmp/SelfSigned-libressl.p12 -passout pass:secret
+            security import /tmp/SelfSigned-libressl.p12 -k "$KEYCHAIN" -P secret -T /usr/bin/codesign -T /usr/bin/security
+          fi
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k secret "$KEYCHAIN"
+          sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain /tmp/ss.crt
+          security find-identity -v -p codesigning | grep -q "$CERT_FP"
+
+          python3 - <<'PY'
+          import datetime, glob, os, plistlib, subprocess, tempfile
+          for path in sorted(glob.glob("build-system/fake-codesigning/profiles/*.mobileprovision")):
+              raw = open(path, "rb").read()
+              start = raw.index(b"<?xml")
+              end = raw.index(b"</plist>") + len(b"</plist>")
+              data = plistlib.loads(raw[start:end])
+              data["ExpirationDate"] = datetime.datetime(2030, 10, 28, 0, 0, 0)
+              data.pop("DER-Encoded-Profile", None)
+              with tempfile.NamedTemporaryFile(delete=False, suffix=".plist") as tf:
+                  plistlib.dump(data, tf, fmt=plistlib.FMT_XML)
+                  tmp_plist = tf.name
+              try:
+                  subprocess.check_call([
+                      "openssl", "smime", "-sign", "-nodetach", "-binary",
+                      "-in", tmp_plist,
+                      "-signer", "/tmp/ss.crt",
+                      "-inkey", "/tmp/ss.key",
+                      "-outform", "DER",
+                      "-out", path,
+                  ])
+              finally:
+                  os.unlink(tmp_plist)
+          PY
+          rm -f /tmp/ss.crt /tmp/ss.key /tmp/SelfSigned-libressl.p12
+
+          mkdir -p "$HOME/.cache/bazel-disk-cache"
+          python3 -u build-system/Make/Make.py \
+            --overrideXcodeVersion \
+            --bazelUserRoot="$BAZEL_USER_ROOT" \
+            --cacheDir="$HOME/.cache/bazel-disk-cache" \
+            build \
+            --configurationPath="build-system/appstore-configuration.json" \
+            --codesigningInformationPath=build-system/fake-codesigning \
+            --configuration=release_arm64 \
+            --buildNumber="$BUILD_NUMBER" \
+            --outputBuildArtifactsPath="$SOURCE_DIR/build/artifacts"
+
+          cp "$SOURCE_DIR/build/artifacts/Telegram.ipa" "$ORIG_DIR/dist/MediaTok.ipa"
+          cp "$SOURCE_DIR/build/artifacts/Telegram.ipa" "$ORIG_DIR/dist/MediaTok-iOS-${APP_VERSION}-b${BUILD_NUMBER}.ipa"
+          ls -lh "$ORIG_DIR/dist"
+
+          # Verify IPA integrity
+          rm -rf /tmp/ipa_verify
+          mkdir -p /tmp/ipa_verify
+          unzip -q "$ORIG_DIR/dist/MediaTok.ipa" -d /tmp/ipa_verify
+          APP_PATH=$(find /tmp/ipa_verify/Payload -maxdepth 1 -name "*.app" | head -n 1)
+          test -n "$APP_PATH"
+          plutil -lint "$APP_PATH/Info.plist"
+          test -f "$APP_PATH/Frameworks/TelegramUIFramework.framework/TelegramUIFramework"
+          test -f "$APP_PATH/Frameworks/TelegramCoreFramework.framework/TelegramCoreFramework"
+          test -f "$APP_PATH/Frameworks/MTXrayCore.framework/MTXrayCore"
+          FONT_COUNT=$(find "$APP_PATH" -name "mt_*.ttf" | wc -l | tr -d ' ')
+          echo "Verified MediaTok.ipa: fonts=$FONT_COUNT"
+          test "$FONT_COUNT" -ge 80
+          bash "$SOURCE_DIR/MediaTok/Features/Vless/Core/verify-core.sh" "$APP_PATH"
+          rm -rf /tmp/ipa_verify
+
+      - name: Prune Bazel disk cache
+        script: |
+          python3 - <<'PY'
+          import os
+          root = os.path.expanduser("~/.cache/bazel-disk-cache")
+          limit = int(7.5 * 1024 * 1024 * 1024)
+          if not os.path.isdir(root):
+              raise SystemExit(0)
+          files = []
+          total = 0
+          for dirpath, _, filenames in os.walk(root):
+              for fn in filenames:
+                  p = os.path.join(dirpath, fn)
+                  try:
+                      st = os.stat(p)
+                      files.append((st.st_atime, st.st_size, p))
+                      total += st.st_size
+                  except OSError:
+                      pass
+          if total > limit:
+              files.sort(key=lambda x: x[0])
+              for _, sz, p in files:
+                  if total <= limit:
+                      break
+                  try:
+                      os.remove(p)
+                      total -= sz
+                  except OSError:
+                      pass
+          PY
+    artifacts:
+      - dist/MediaTok.ipa
+      - dist/MediaTok-iOS-*.ipa
