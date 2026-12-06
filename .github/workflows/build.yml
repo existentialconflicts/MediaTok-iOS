@@ -1,0 +1,498 @@
+name: Build MediaTok iOS
+
+on:
+  push:
+    branches: [ master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 340
+
+    steps:
+      - name: Checkout repository and submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: 'recursive'
+          fetch-depth: 1
+
+      - name: Select Xcode, verify MetalToolchain & free disk space
+        run: |
+          set -euxo pipefail
+          XCODE_VERSION=$(python3 -c 'import json; print(json.load(open("versions.json"))["xcode"])')
+          echo "Target Xcode from versions.json: $XCODE_VERSION"
+          ls -ld /Applications/Xcode*.app || true
+          SELECTED_XCODE=$(python3 - <<'PY' "$XCODE_VERSION"
+          import glob, os, re, sys
+          target = sys.argv[1]
+          exact = f"/Applications/Xcode_{target}.app"
+          if os.path.isdir(exact):
+              print(exact)
+              raise SystemExit(0)
+          def parse_ver(path):
+              name = os.path.basename(path)
+              m = re.search(r"(\d+(?:\.\d+)*)", name)
+              nums = tuple(int(x) for x in m.group(1).split(".")) if m else ()
+              low = name.lower()
+              is_prerelease = any(tok in low for tok in ("beta", "rc", "alpha", "seed"))
+              is_generic = name == "Xcode.app"
+              return (not is_prerelease, not is_generic, nums, os.path.realpath(path))
+          candidates = [p for p in glob.glob("/Applications/Xcode*.app") if os.path.isdir(p)]
+          if not candidates:
+              raise SystemExit("No Xcode bundles found under /Applications")
+          candidates.sort(key=parse_ver)
+          print(candidates[-1])
+          PY
+          )
+          echo "Selected Xcode: $SELECTED_XCODE"
+          sudo xcode-select -s "${SELECTED_XCODE}/Contents/Developer"
+          xcodebuild -version
+          df -h
+
+          echo "=== Removing unused Xcode versions, Android SDK & .NET to guarantee 60+ GB free for Bazel ==="
+          ACTIVE_DEV=$(xcode-select -p)
+          python3 - <<'PY' "$ACTIVE_DEV"
+          import glob, os, shutil, subprocess, sys
+          active_dev = sys.argv[1]
+          suffix = "/Contents/Developer"
+          active_app = active_dev[:-len(suffix)] if active_dev.endswith(suffix) else active_dev
+          active_real = os.path.realpath(active_app)
+          print(f"Keeping active Xcode: {active_real}")
+          for p in sorted(glob.glob("/Applications/Xcode*.app")):
+              try:
+                  target_real = os.path.realpath(p)
+              except OSError:
+                  target_real = p
+              if target_real == active_real:
+                  continue
+              if os.path.islink(p):
+                  print(f"Removing symlink: {p} -> {target_real}")
+                  subprocess.run(["sudo", "rm", "-f", p], check=False)
+              elif os.path.exists(p):
+                  print(f"Removing unused Xcode: {p}")
+                  subprocess.run(["sudo", "rm", "-rf", p], check=False)
+          PY
+          sudo rm -rf /Users/runner/Library/Android /usr/local/share/dotnet /opt/homebrew/Caskroom || true
+
+          if ! xcrun -sdk iphoneos metal --version >/dev/null 2>&1; then
+            echo "MetalToolchain missing - downloading via xcodebuild..."
+            xcodebuild -downloadComponent MetalToolchain || sudo xcodebuild -downloadComponent MetalToolchain
+            for attempt in $(seq 1 15); do
+              if xcrun -sdk iphoneos metal --version >/dev/null 2>&1; then
+                break
+              fi
+              sleep 3
+            done
+          fi
+          xcrun -sdk iphoneos metal --version
+          df -h
+
+      - name: Compute Bazel cache key
+        run: |
+          KEY_HASH=$({ cat versions.json MODULE.bazel.lock 2>/dev/null || true; xcodebuild -version; } | shasum -a 256 | awk '{print $1}' | cut -c1-16)
+          echo "BAZEL_CACHE_PREFIX=ios-bazel-disk-v1-${KEY_HASH}-" >> "$GITHUB_ENV"
+          echo "BAZEL_CACHE_KEY=ios-bazel-disk-v1-${KEY_HASH}-${GITHUB_RUN_ID}" >> "$GITHUB_ENV"
+
+      - name: Restore Bazel Disk Cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/bazel-disk-cache
+          key: ${{ env.BAZEL_CACHE_KEY }}
+          restore-keys: |
+            ${{ env.BAZEL_CACHE_PREFIX }}
+            ios-bazel-disk-v1-
+
+      - name: Set up Go for VLESS Core
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: MediaTok/Features/Vless/Core/go/go.mod
+          cache: false
+
+      - name: Move source to canonical directory
+        run: |
+          set -euxo pipefail
+          sudo mkdir -p /Users/Shared
+          rm -rf /Users/Shared/telegram-ios
+          mv "$GITHUB_WORKSPACE" /Users/Shared/telegram-ios
+          mkdir -p "$GITHUB_WORKSPACE"
+          df -h
+
+      - name: Run MediaTok Security & Core Logic Tests (macOS Swift 6.3)
+        run: |
+          set -euxo pipefail
+          cd /Users/Shared/telegram-ios
+          swiftc -parse-as-library -warnings-as-errors -O \
+            MediaTok/Features/Appearance/Sources/MediaTok/MTMediaTokCoreLogic.swift \
+            MediaTok/Features/Appearance/Tests/MTMediaTokSecurityTestsMain.swift \
+            -o /tmp/mediatok_security_tests
+          /tmp/mediatok_security_tests
+          rm -f /tmp/mediatok_security_tests
+
+      - name: Run iOS Simulator Runtime Tests (UIKit + CoreText + CoreLogic)
+        run: |
+          set -euxo pipefail
+          cd /Users/Shared/telegram-ios
+          SIM_SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
+          echo "Using iOS Simulator SDK: $SIM_SDK"
+          swiftc -sdk "$SIM_SDK" -target arm64-apple-ios16.0-simulator -parse-as-library -warnings-as-errors -O \
+            MediaTok/Features/Appearance/Sources/MediaTok/MTMediaTokCoreLogic.swift \
+            MediaTok/Features/Appearance/Tests/MTMediaTokSecurityTestsMain.swift \
+            -o /tmp/mediatok_ios_security_tests
+          swiftc -sdk "$SIM_SDK" -target arm64-apple-ios16.0-simulator -parse-as-library -warnings-as-errors -O \
+            -framework UIKit -framework CoreImage -framework CoreText \
+            MediaTok/Features/Appearance/Sources/MediaTok/MTMediaTokCoreLogic.swift \
+            MediaTok/Features/Appearance/Tests/MTMediaTokiOSSimTestsMain.swift \
+            -o /tmp/mediatok_ios_uikit_tests
+          SIM_UDID=$(python3 - <<'PY'
+          import json, subprocess
+          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
+          candidates = []
+          for rt, devs in data.get("devices", {}).items():
+              if "iOS" not in rt:
+                  continue
+              for d in devs:
+                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+                      candidates.append((d.get("name", ""), d.get("udid", "")))
+          for pref in ("iPhone 13", "iPhone 15", "iPhone 16", "iPhone 17"):
+              for name, udid in candidates:
+                  if pref in name:
+                      print(udid)
+                      raise SystemExit(0)
+          if candidates:
+              print(candidates[0][1])
+          PY
+          )
+          echo "Selected iOS Simulator UDID: ${SIM_UDID:-none}"
+          SCREENSHOT_DIR="$GITHUB_WORKSPACE/sim-screenshots"
+          rm -rf "$SCREENSHOT_DIR"
+          mkdir -p "$SCREENSHOT_DIR"
+          if [ -n "${SIM_UDID:-}" ]; then
+            xcrun simctl boot "$SIM_UDID" || true
+            xcrun simctl bootstatus "$SIM_UDID" -b
+            xcrun simctl spawn "$SIM_UDID" /tmp/mediatok_ios_security_tests
+            xcrun simctl spawn "$SIM_UDID" /tmp/mediatok_ios_uikit_tests "$SCREENSHOT_DIR"
+            xcrun simctl shutdown "$SIM_UDID" || true
+            ls -lh "$SCREENSHOT_DIR"
+            for png in sim_chatlist_header.png sim_tonkeeper.png sim_profile_2nd_phone.png sim_speed_200.png sim_icon_studio.png; do
+              test -s "$SCREENSHOT_DIR/$png" || { echo "Missing or empty simulator screenshot: $png"; exit 1; }
+            done
+          else
+            echo "::notice::No preinstalled iPhone simulator runtime on runner; SDK -warnings-as-errors compile checks passed."
+            xcrun simctl list runtimes || true
+          fi
+          rm -f /tmp/mediatok_ios_security_tests /tmp/mediatok_ios_uikit_tests
+
+      - name: Upload iOS Simulator Screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-sim-screenshots
+          path: sim-screenshots/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Build MediaTok IPA
+        run: |
+          set -euxo pipefail
+          SOURCE_DIR=/Users/Shared/telegram-ios
+          BAZEL_USER_ROOT="/private/var/tmp/_bazel_containerhost"
+
+          cd "$SOURCE_DIR"
+
+          # Simulator tests are finished; remove simulator runtimes to maximize disk space for Bazel.
+          xcrun simctl runtime delete all || true
+          df -h
+
+          BUILD_NUMBER_OFFSET="$(cat build_number_offset)"
+          APP_VERSION=$(python3 -c 'import json; print(json.load(open("versions.json"))["app"])')
+          COMMIT_COUNT=$(git rev-list --count HEAD)
+          BUILD_NUMBER="$((COMMIT_COUNT + BUILD_NUMBER_OFFSET))"
+          echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
+          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
+
+          # Verify generated strings and tools are up to date
+          python3 MediaTok/Strings/check.py --strict
+          python3 MediaTok/Strings/tests/test_tools.py
+
+          # Build MTXrayCore.framework (VLESS core) so EmbedXrayCore bundles it into Frameworks/
+          bash MediaTok/Features/Vless/Core/build-core.sh
+
+          # Pin Bazel to the active Xcode on macOS 27 runners
+          bash build-system/MTXcodeConfig.sh
+
+          # Ensure Bazel genrules (td_build) can invoke /usr/sbin/sysctl and ccache
+          python3 -c 'import pathlib; p=pathlib.Path("third-party/td/build-td-bazel.sh"); t=p.read_text(encoding="utf-8").replace("\r\n", "\n"); ins="set -e\nexport PATH=\"/opt/homebrew/bin:/usr/local/bin:/usr/sbin:/sbin:$PATH\"\n"; p.write_text(t.replace("set -e\n", ins, 1) if ins not in t else t, encoding="utf-8")'
+
+          # Apply MediaTok submodule patches idempotently
+          if git -C build-system/bazel-rules/rules_apple apply --check "$SOURCE_DIR/build-system/MTPatches/rules_apple-strip-shell-env.patch" 2>/dev/null; then
+            git -C build-system/bazel-rules/rules_apple apply "$SOURCE_DIR/build-system/MTPatches/rules_apple-strip-shell-env.patch"
+          else
+            git -C build-system/bazel-rules/rules_apple apply --reverse --check "$SOURCE_DIR/build-system/MTPatches/rules_apple-strip-shell-env.patch"
+          fi
+
+          if git -C submodules/TgVoipWebrtc/tgcalls apply --check "$SOURCE_DIR/build-system/MTPatches/tgcalls-call-camera-masks.patch" 2>/dev/null; then
+            git -C submodules/TgVoipWebrtc/tgcalls apply "$SOURCE_DIR/build-system/MTPatches/tgcalls-call-camera-masks.patch"
+          else
+            git -C submodules/TgVoipWebrtc/tgcalls apply --reverse --check "$SOURCE_DIR/build-system/MTPatches/tgcalls-call-camera-masks.patch"
+          fi
+
+          # Import fake codesigning cert (macOS 27 OpenSSL 3 legacy compatible) & renew expired provisioning profiles
+          P12="build-system/fake-codesigning/certs/SelfSigned.p12"
+          if openssl pkcs12 -in "$P12" -passin pass: -clcerts -nokeys -out /tmp/ss.crt -legacy 2>/dev/null; then
+            openssl pkcs12 -in "$P12" -passin pass: -nocerts -nodes -out /tmp/ss.key -legacy
+          elif /usr/bin/openssl pkcs12 -in "$P12" -passin pass: -clcerts -nokeys -out /tmp/ss.crt 2>/dev/null; then
+            /usr/bin/openssl pkcs12 -in "$P12" -passin pass: -nocerts -nodes -out /tmp/ss.key
+          else
+            openssl pkcs12 -in "$P12" -passin pass: -clcerts -nokeys -out /tmp/ss.crt
+            openssl pkcs12 -in "$P12" -passin pass: -nocerts -nodes -out /tmp/ss.key
+          fi
+          CERT_FP=$(openssl x509 -in /tmp/ss.crt -noout -fingerprint -sha1 | sed 's/.*=//; s/://g')
+          KEYCHAIN="$HOME/Library/Keychains/temp.keychain-db"
+          security delete-keychain "$KEYCHAIN" 2>/dev/null || true
+          security create-keychain -p secret "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p secret "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN" "$HOME/Library/Keychains/login.keychain-db"
+          security default-keychain -d user -s "$KEYCHAIN"
+          if ! security import "$P12" -k "$KEYCHAIN" -P "" -T /usr/bin/codesign -T /usr/bin/security; then
+            /usr/bin/openssl pkcs12 -export -in /tmp/ss.crt -inkey /tmp/ss.key -out /tmp/SelfSigned-libressl.p12 -passout pass:secret
+            security import /tmp/SelfSigned-libressl.p12 -k "$KEYCHAIN" -P secret -T /usr/bin/codesign -T /usr/bin/security
+          fi
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k secret "$KEYCHAIN"
+          sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain /tmp/ss.crt
+          security find-identity -v -p codesigning | grep -q "$CERT_FP"
+
+          python3 - <<'PY'
+          import datetime, glob, os, plistlib, subprocess, tempfile
+          for path in sorted(glob.glob("build-system/fake-codesigning/profiles/*.mobileprovision")):
+              raw = open(path, "rb").read()
+              start = raw.index(b"<?xml")
+              end = raw.index(b"</plist>") + len(b"</plist>")
+              data = plistlib.loads(raw[start:end])
+              data["ExpirationDate"] = datetime.datetime(2030, 10, 28, 0, 0, 0)
+              data.pop("DER-Encoded-Profile", None)
+              with tempfile.NamedTemporaryFile(delete=False, suffix=".plist") as tf:
+                  plistlib.dump(data, tf, fmt=plistlib.FMT_XML)
+                  tmp_plist = tf.name
+              try:
+                  subprocess.check_call([
+                      "openssl", "smime", "-sign", "-nodetach", "-binary",
+                      "-in", tmp_plist,
+                      "-signer", "/tmp/ss.crt",
+                      "-inkey", "/tmp/ss.key",
+                      "-outform", "DER",
+                      "-out", path,
+                  ])
+              finally:
+                  os.unlink(tmp_plist)
+          PY
+          rm -f /tmp/ss.crt /tmp/ss.key /tmp/SelfSigned-libressl.p12
+
+          mkdir -p "$HOME/.cache/bazel-disk-cache"
+          python3 -u build-system/Make/Make.py \
+            --overrideXcodeVersion \
+            --bazelUserRoot="$BAZEL_USER_ROOT" \
+            --cacheDir="$HOME/.cache/bazel-disk-cache" \
+            build \
+            --configurationPath="build-system/appstore-configuration.json" \
+            --codesigningInformationPath=build-system/fake-codesigning \
+            --configuration=release_arm64 \
+            --buildNumber="$BUILD_NUMBER" \
+            --outputBuildArtifactsPath="$SOURCE_DIR/build/artifacts"
+
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp "$SOURCE_DIR/build/artifacts/Telegram.ipa" "$GITHUB_WORKSPACE/dist/MediaTok.ipa"
+          [ -f "$SOURCE_DIR/build/artifacts/Telegram.DSYMs.zip" ] && cp "$SOURCE_DIR/build/artifacts/Telegram.DSYMs.zip" "$GITHUB_WORKSPACE/dist/MediaTok.DSYMs.zip" || true
+          ls -lh "$GITHUB_WORKSPACE/dist"
+
+      - name: Verify Built MediaTok.ipa Integrity & Resources
+        run: |
+          set -euxo pipefail
+          rm -rf /tmp/ipa_verify
+          mkdir -p /tmp/ipa_verify
+          unzip -q "$GITHUB_WORKSPACE/dist/MediaTok.ipa" -d /tmp/ipa_verify
+          APP_PATH=$(find /tmp/ipa_verify/Payload -maxdepth 1 -name "*.app" | head -n 1)
+          test -n "$APP_PATH"
+          plutil -lint "$APP_PATH/Info.plist"
+          EXEC_NAME=$(python3 - <<'PY' "$APP_PATH/Info.plist" "$APP_VERSION" "$BUILD_NUMBER"
+          import plistlib, sys
+          info_path, exp_ver, exp_build = sys.argv[1:4]
+          with open(info_path, "rb") as f:
+              pl = plistlib.load(f)
+          bid = pl.get("CFBundleIdentifier", "")
+          ver = str(pl.get("CFBundleShortVersionString", ""))
+          bld = str(pl.get("CFBundleVersion", ""))
+          exe = pl.get("CFBundleExecutable", "")
+          assert bid == "ph.telegra.Telegraph", f"Unexpected bundle id: {bid}"
+          assert ver == exp_ver, f"Version mismatch: {ver} != {exp_ver}"
+          assert bld == exp_build, f"Build mismatch: {bld} != {exp_build}"
+          assert exe, "Missing CFBundleExecutable"
+          print(exe)
+          PY
+          )
+          BIN_PATH="$APP_PATH/$EXEC_NAME"
+          test -f "$BIN_PATH"
+          lipo -info "$BIN_PATH" | grep -q "arm64"
+          BIN_SIZE=$(stat -f%z "$BIN_PATH")
+          test "$BIN_SIZE" -gt 65536
+          UI_FW="$APP_PATH/Frameworks/TelegramUIFramework.framework/TelegramUIFramework"
+          CORE_FW="$APP_PATH/Frameworks/TelegramCoreFramework.framework/TelegramCoreFramework"
+          test -f "$UI_FW"
+          test -f "$CORE_FW"
+          lipo -info "$UI_FW" | grep -q "arm64"
+          lipo -info "$CORE_FW" | grep -q "arm64"
+          UI_FW_SIZE=$(stat -f%z "$UI_FW")
+          CORE_FW_SIZE=$(stat -f%z "$CORE_FW")
+          test "$UI_FW_SIZE" -gt 52428800
+          test "$CORE_FW_SIZE" -gt 5242880
+          FONT_COUNT=$(find "$APP_PATH" -name "mt_*.ttf" | wc -l | tr -d ' ')
+          echo "Verified app=$(basename "$APP_PATH") binSize=$BIN_SIZE uiFwSize=$UI_FW_SIZE coreFwSize=$CORE_FW_SIZE fonts=$FONT_COUNT"
+          test "$FONT_COUNT" -ge 80
+          test -f "$APP_PATH/Frameworks/MTXrayCore.framework/MTXrayCore"
+          bash /Users/Shared/telegram-ios/MediaTok/Features/Vless/Core/verify-core.sh "$APP_PATH"
+          rm -rf /tmp/ipa_verify
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: MediaTok-iOS-${{ env.APP_VERSION }}-b${{ env.BUILD_NUMBER }}
+          path: dist/
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="ios-v${APP_VERSION}-b${BUILD_NUMBER}"
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          python3 - <<'PY' "$TAG" "$APP_VERSION" "$BUILD_NUMBER" "$GITHUB_WORKSPACE/dist/MediaTok.ipa" "$GITHUB_WORKSPACE/dist/apps.json"
+          import datetime, json, os, sys
+          tag, app_ver, build_num, ipa_path, out_path = sys.argv[1:6]
+          size = os.path.getsize(ipa_path) if os.path.isfile(ipa_path) else 0
+          now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          dl_url = f"https://github.com/existentialconflicts/MediaTok-iOS/releases/download/{tag}/MediaTok.ipa"
+          icon_url = "https://raw.githubusercontent.com/existentialconflicts/MediaTok-iOS/master/MediaTok/Features/Interface/Assets/AppIcons/MediaTok.alticon/MediaTokIcon%403x.png"
+          esign_ver = f"{app_ver}.{build_num}"
+          desc = f"MediaTok iOS b{build_num} ({tag}): Telegram iOS {app_ver} + Tonkeeper + AMOLED + 200 скоростей (0.2x–100x со звуком) + субтитры Apple Speech + студия иконок и галочек PNG + Анти-Казино + Lockdown Whitelist + встроенные прокси."
+          source = {
+              "name": "MediaTok iOS",
+              "subtitle": "Официальный источник автообновлений MediaTok для ESign / Feather / SideStore / AltStore",
+              "identifier": "org.mediatok.ios.source",
+              "sourceURL": "https://github.com/existentialconflicts/MediaTok-iOS/releases/latest/download/apps.json",
+              "iconURL": icon_url,
+              "tintColor": "#45AEF5",
+              "apps": [
+                  {
+                      "name": "MediaTok",
+                      "bundleIdentifier": "ph.telegra.Telegraph",
+                      "developerName": "MediaTok",
+                      "subtitle": f"Telegram iOS {app_ver} + Tonkeeper + AMOLED + 200 скоростей",
+                      "localizedDescription": desc,
+                      "iconURL": icon_url,
+                      "tintColor": "#45AEF5",
+                      "version": esign_ver,
+                      "versionDate": now_iso,
+                      "versionDescription": desc,
+                      "downloadURL": dl_url,
+                      "size": size,
+                      "versions": [
+                          {
+                              "version": esign_ver,
+                              "buildVersion": str(build_num),
+                              "date": now_iso,
+                              "localizedDescription": desc,
+                              "downloadURL": dl_url,
+                              "size": size
+                          }
+                      ]
+                  }
+              ]
+          }
+          with open(out_path, "w", encoding="utf-8") as f:
+              json.dump(source, f, ensure_ascii=False, indent=2)
+          PY
+          gh release delete "$TAG" --repo "${{ github.repository }}" --cleanup-tag --yes || true
+          gh release create "$TAG" \
+            "$GITHUB_WORKSPACE/dist/MediaTok.ipa" \
+            "$GITHUB_WORKSPACE/dist/apps.json" \
+            --repo "${{ github.repository }}" \
+            --target "${{ github.sha }}" \
+            --latest \
+            --title "MediaTok iOS ${APP_VERSION} (${BUILD_NUMBER})" \
+            --notes "MediaTok iOS (Telegram iOS ${APP_VERSION}): Waves 1-28 + MediaTok Lab (#501-#505: Stealth Stego, Voice FX, AES-256 Burn Notes, Cinematic Cards, OSINT X-Ray), /stickers 10k AI Vault + Wi-Fi Uploader, Discord Profile & Sync v2, VLESS VPN + Split Tunneling, Mini Apps Power Pack, OCR Translator, Magic Eraser, 4K Upscale, Reverse Image Search, 4K60, Liquid UI, Userbot & Anti-Scam, Ed25519 God-Mode, Tonkeeper/CryptoBot/xRocket Wallets. Install via AltStore, SideStore, ESign, Feather, Sideloadly, LiveContainer, or TrollStore."
+
+      - name: Trigger Private OTA Auto-Sign (0s Dispatch)
+        if: success()
+        continue-on-error: true
+        env:
+          OTA_DISPATCH_TOKEN: ${{ secrets.OTA_DISPATCH_TOKEN }}
+          RELEASE_TAG: ${{ env.RELEASE_TAG }}
+        run: |
+          set -euo pipefail
+          if [ -z "${OTA_DISPATCH_TOKEN:-}" ]; then
+            echo "OTA_DISPATCH_TOKEN secret is not configured — skipping instant OTA dispatch."
+            exit 0
+          fi
+          if [ -z "${RELEASE_TAG:-}" ]; then
+            echo "RELEASE_TAG is empty — skipping instant OTA dispatch."
+            exit 0
+          fi
+          PAYLOAD=$(python3 -c 'import json, sys; print(json.dumps({"event_type": "ios-release-published", "client_payload": {"ios_tag": sys.argv[1]}}))' "$RELEASE_TAG")
+          curl -fsSL -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${OTA_DISPATCH_TOKEN}" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/existentialconflicts/MediaTok-OTA/dispatches" \
+            -d "$PAYLOAD"
+          echo "Dispatched ios-release-published to MediaTok-OTA for ${RELEASE_TAG}."
+
+      - name: Prune Bazel Disk Cache to < 7.5 GB
+        if: always()
+        continue-on-error: true
+        run: |
+          python3 - <<'PY'
+          import os
+          root = os.path.expanduser("~/.cache/bazel-disk-cache")
+          limit = int(7.5 * 1024 * 1024 * 1024)
+          if not os.path.isdir(root):
+              raise SystemExit(0)
+          files = []
+          total = 0
+          for dirpath, _, filenames in os.walk(root):
+              for fn in filenames:
+                  p = os.path.join(dirpath, fn)
+                  try:
+                      st = os.stat(p)
+                      files.append((st.st_atime, st.st_size, p))
+                      total += st.st_size
+                  except OSError:
+                      pass
+          print(f"Bazel disk cache before prune: {total / (1024**3):.2f} GB ({len(files)} files)")
+          if total > limit:
+              files.sort(key=lambda x: x[0])
+              for _, sz, p in files:
+                  if total <= limit:
+                      break
+                  try:
+                      os.remove(p)
+                      total -= sz
+                  except OSError:
+                      pass
+              print(f"Bazel disk cache after prune: {total / (1024**3):.2f} GB")
+          PY
+
+      - name: Save Bazel Disk Cache
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/bazel-disk-cache
+          key: ${{ env.BAZEL_CACHE_KEY }}

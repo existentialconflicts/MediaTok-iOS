@@ -1,0 +1,18 @@
+/* Localized versions of Info.plist keys */
+
+"NSContactsUsageDescription" = "Telegram barcha qurilmalaringizdan doʻstlaringiz bilan bogʻlana olishingiz uchun muntazam ravishda kontaktlaringizni kuchli shifrlanadigan bulut serverlariga yuklaydi."; /* MEDIATOK: Telegram's cloud, the name stays */
+"NSLocationWhenInUseUsageDescription" = "Joylashuvingizni doʻstlaringizga yuborganingizda MediaTok ularga xaritani koʻrsatishi uchun ruxsat kerak boʻladi."; /* MEDIATOK: app name */
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "Chatda doʻstlarga Jonli joylashuvingizni ulashishni tanlaganingizda, MediaTok joylashuvingizni jonli ulashish davomida yangilab turishi uchun undan fonda foydalanishi kerak."; /* MEDIATOK: app name */
+"NSLocationAlwaysUsageDescription" = "Chatda doʻstlarga Jonli joylashuvingizni ulashishni tanlaganingizda, MediaTok joylashuvingizni jonli ulashish davomida yangilab turishi uchun undan fonda foydalanishi kerak. Sizga bu Apple Watchdan joylashuvlarni yuborish uchun ham kerak."; /* MEDIATOK: app name */
+"NSCameraUsageDescription" = "Bu bizga rasm va videolarga olish, shuningdek, video chaqiruvlar qilish va ularni ulashishingiz uchun kerak.";
+"NSPhotoLibraryUsageDescription" = "Bu bizga galereyangizdan rasm va videolaringizni ulasha olishingiz uchun kerak.";
+"NSPhotoLibraryAddUsageDescription" = "Bu bizga rasm va videolaringizni galereyangizga saqlay olishingiz uchun kerak.";
+"NSMicrophoneUsageDescription" = "Bu bizga ovozli xabarlarni tovush bilan yozishingiz va ulashingiz uchun kerak.";
+"NSSiriUsageDescription" = "Siz xabarlar yuborish uchun Siridan foydalanishingiz mumkin.";
+"NSFaceIDUsageDescription" = "Siz ilovani Face ID yordamida ochishingiz mumkin.";
+"NSAppleMusicUsageDescription" = "MediaTok uses Apple Music access to display your Now Playing track in profile and status.";
+"NSCalendarsUsageDescription" = "MediaTok uses calendar access to add events from message dates.";
+"NSCalendarsWriteOnlyAccessUsageDescription" = "MediaTok uses calendar access to add events from message dates.";
+"NSLocalNetworkUsageDescription" = "MediaTok uses the local network for Wi-Fi transfer of stickers, audio, and custom fonts from your computer.";
+"NSMotionUsageDescription" = "When you send your location to your friends, MediaTok needs access to show them a map.";
+"NSSpeechRecognitionUsageDescription" = "We need this to transcribe audio messages on your request.";
