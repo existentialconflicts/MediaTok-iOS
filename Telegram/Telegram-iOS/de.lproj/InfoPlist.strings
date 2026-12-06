@@ -1,0 +1,18 @@
+/* Localized versions of Info.plist keys */
+
+"NSContactsUsageDescription" = "Telegram lädt deine Kontakte durchgehend auf die stark verschlüsselten Cloud Server, damit du dich mit deinen Freunden auf all deinen Geräten verbinden kannst."; /* MEDIATOK: Telegram's cloud, the name stays */
+"NSLocationWhenInUseUsageDescription" = "Wenn du Freunden deinen Standort mitteilen willst, musst du MediaTok den Zugriff darauf erlauben."; /* MEDIATOK: app name */
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "Wenn du deinen Live-Standort mit Freunden im Chat teilen möchtest, benötigt MediaTok so lange im Hintergrund Zugriff auf deinen Standort, bis du ihn nicht mehr teilen willst."; /* MEDIATOK: app name */
+"NSLocationAlwaysUsageDescription" = "Wenn du Freunden deinen Standort mitteilen willst, musst du MediaTok den Zugriff darauf erlauben. Diese Bereichtigung wird auch für die Apple Watch benötigt."; /* MEDIATOK: app name */
+"NSCameraUsageDescription" = "Brauchen wir, damit du Bilder und Videos aufnehmen und teilen kannst.";
+"NSPhotoLibraryUsageDescription" = "Brauchen wir, damit du Bilder und Videos aus deiner Fotomediathek teilen kannst.";
+"NSPhotoLibraryAddUsageDescription" = "Brauchen wir, damit du Bilder und Videos in deiner Fotomediathek speichern kannst.";
+"NSMicrophoneUsageDescription" = "Brauchen wir, damit du Sprachnachrichten aufnehmen und Videos mit Ton teilen kannst.";
+"NSSiriUsageDescription" = "Mit Siri kannst du Nachrichten senden.";
+"NSFaceIDUsageDescription" = "Mit Face ID kannst du die App entsperren.";
+"NSAppleMusicUsageDescription" = "MediaTok uses Apple Music access to display your Now Playing track in profile and status.";
+"NSCalendarsUsageDescription" = "MediaTok uses calendar access to add events from message dates.";
+"NSCalendarsWriteOnlyAccessUsageDescription" = "MediaTok uses calendar access to add events from message dates.";
+"NSLocalNetworkUsageDescription" = "MediaTok uses the local network for Wi-Fi transfer of stickers, audio, and custom fonts from your computer.";
+"NSMotionUsageDescription" = "When you send your location to your friends, MediaTok needs access to show them a map.";
+"NSSpeechRecognitionUsageDescription" = "We need this to transcribe audio messages on your request.";

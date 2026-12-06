@@ -1,0 +1,11 @@
+{
+  "core.import.invalidFormat": "هذا ليس ملف إعدادات MediaTok، أو أن الملف تالف.",
+  "core.import.unsupportedVersion": "أُنشئ هذا الملف بإصدار أحدث من MediaTok (التنسيق {version}). حدِّث التطبيق لاستيراده.",
+  "core.language.followTelegram": "كما في Telegram",
+  "core.languageNativeName": "العربية",
+  "core.recovery.openLogin": "فتح شاشة تسجيل الدخول",
+  "core.recovery.resetCache": "إعادة تعيين ذاكرة البدء (accounts-metadata)",
+  "core.recovery.title": "MediaTok — تشخيص الإقلاع",
+  "core.requiresRestart": "يلزم إعادة التشغيل",
+  "core.requiresRestartFooter": "سيُطبَّق التغيير بعد إعادة تشغيل MediaTok."
+}
